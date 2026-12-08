@@ -1,0 +1,111 @@
+# CWMBS 3D 多任务 Baseline（H100 80GB）
+# 阶段：S0 冒烟 → S1 Seg 预训 → S2 联合冷启动 → S3 联合均衡
+
+experiment: cwmbs_h100_baseline
+seed: 42
+
+data:
+  dataset: cwmbs
+  root: "F:/sam3/datasets/cwmbs"   # Windows 本机；Linux 请改绝对路径
+  bigneuron_root: "F:/sam3/datasets/bigneuron"
+  patch: [128, 128, 128]
+  volume_size: [256, 256, 256]
+  num_workers: 8
+  pin_memory: true
+  prefetch_factor: 2
+  # 官方风格划分：SN 49/34，WS 97/65；train 内再划 12–15% val
+  val_ratio: 0.13
+  quality_classes: ["WS", "SN"]  # cls: 0=WS, 1=SN
+
+model:
+  dim: 3
+  in_channels: 1
+  base_channels: 32          # 32, 64, 128, 256
+  depth: 4
+  norm: groupnorm            # groupnorm(8) | batchnorm
+  det_channels: 1            # T=1 合并 soma∪bifur；Stretch 用 2
+  det_stride: 4              # heatmap 相对输入 1/4
+  num_classes: 2             # WS / SN
+  dropout: 0.3
+
+train:
+  stage: s1                  # s0 | s1 | s2 | s3
+  stages:
+    s0:  # 单块 seg 冒烟
+      epochs: 2
+      lambdas: [0.0, 0.0, 1.0]
+      lr_encoder: 3.0e-4
+      lr_heads: 3.0e-4
+      freeze_cls: true
+      freeze_det: true
+    s1:  # Seg 预训
+      epochs: 40
+      lambdas: [0.0, 0.0, 1.0]
+      lr_encoder: 3.0e-4
+      lr_heads: 3.0e-4
+      freeze_cls: true
+      freeze_det: true
+    s2:  # 联合冷启动
+      epochs: 40
+      lambdas: [0.2, 0.4, 1.0]
+      lr_encoder: 3.0e-5
+      lr_heads: 1.0e-4
+      freeze_cls: false
+      freeze_det: false
+      load_from: outputs/ckpt_seg_best.pt
+    s3:  # 联合均衡（对齐 ADTL-Net ≈0.4 cls）
+      epochs: 70
+      lambdas: [0.4, 0.8, 1.0]
+      lr_encoder: 3.0e-5
+      lr_heads: 1.0e-4
+      freeze_cls: false
+      freeze_det: false
+      load_from: outputs/ckpt_s2_last.pt
+  batch_size: 4
+  accum: 2
+  amp: bf16                  # H100 优选；备选 fp16
+  optimizer: adamw
+  weight_decay: 1.0e-4
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  warmup_epochs: 5
+  min_lr: 1.0e-6
+  max_grad_norm: 1.0
+  early_stop_patience: 25
+  early_stop_metric: dice
+
+loss:
+  cls: ce
+  det:
+    type: heatmap_focal
+    alpha: 2.0
+    beta: 4.0
+  seg:
+    type: dice_bce
+    dice_eps: 1.0
+  consistency_lambda: 0.0    # Stretch 可设 0.05
+
+aug:
+  flip_axes: [0, 1, 2]
+  flip_prob: 0.5
+  rot90_xy: true
+  intensity_gain: [0.8, 1.2]
+  gaussian_noise_sigma: [0.0, 0.05]
+
+infer:
+  sliding_window: true
+  overlap: 16
+  blend: mean
+
+logging:
+  backend: tensorboard
+  log_dir: outputs/tb
+  ckpt_dir: outputs
+  save_best: [dice, score]
+  score_weights: [0.2, 0.3, 0.5]  # Acc, DetF1, Dice
+
+metrics:
+  det_peak_radius: 3
+  det_peak_thresh: 0.3
+  det_nms_kernel: 5
+  seg_thresh: 0.5

@@ -1,0 +1,89 @@
+# SpineDL 2D 多任务备份路径（课程友好可视化）
+# 数据：Zenodo 19371462 Neuron identification
+
+experiment: spinedl_2d
+seed: 42
+
+data:
+  dataset: spinedl
+  root: "./datasets/spinedl/Neuron identification"
+  # 或 Project Store：/cursor/stores/self/datasets/spinedl/Neuron identification
+  subset: neuron                 # neuron | structure
+  patch: [512, 512]
+  num_workers: 4
+  pin_memory: true
+  in_channels: 1                 # NeuN；若拼 DAPI 可设 2/3
+
+model:
+  dim: 2
+  backbone: resnet34             # resnet34 | resnet50（可选 ImageNet）
+  pretrained: true
+  fpn_levels: [2, 3, 4, 5]
+  det_channels: 1                # soma 中心 heatmap
+  det_stride: 4
+  num_classes: 2                 # 损伤/正常（若无标签则占位）
+  seg_classes: 1
+  dropout: 0.3
+
+train:
+  stage: s2                      # 2D 可跳过 S1 直接联合
+  stages:
+    s1:
+      epochs: 20
+      lambdas: [0.0, 0.0, 1.0]
+      lr_encoder: 1.0e-4
+      lr_heads: 1.0e-4
+      freeze_cls: true
+      freeze_det: true
+    s2:
+      epochs: 40
+      lambdas: [0.5, 1.0, 1.0]
+      lr_encoder: 1.0e-5
+      lr_heads: 1.0e-4
+      freeze_cls: false
+      freeze_det: false
+    s3:
+      epochs: 40
+      lambdas: [0.5, 1.0, 1.0]
+      lr_encoder: 1.0e-5
+      lr_heads: 1.0e-4
+  batch_size: 8
+  accum: 1
+  amp: fp16
+  optimizer: adamw
+  weight_decay: 1.0e-4
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  warmup_epochs: 3
+  min_lr: 1.0e-6
+  max_grad_norm: 1.0
+  early_stop_patience: 15
+  early_stop_metric: dice
+
+loss:
+  cls: ce
+  det:
+    type: heatmap_focal
+    alpha: 2.0
+    beta: 4.0
+  seg:
+    type: dice_bce
+    dice_eps: 1.0
+
+aug:
+  flip_prob: 0.5
+  rot90: true
+  intensity_gain: [0.8, 1.2]
+
+logging:
+  backend: tensorboard
+  log_dir: outputs/tb_spinedl
+  ckpt_dir: outputs
+  save_best: [dice, score]
+  score_weights: [0.2, 0.3, 0.5]
+
+metrics:
+  det_peak_radius: 4
+  det_peak_thresh: 0.3
+  det_nms_kernel: 5
+  seg_thresh: 0.5

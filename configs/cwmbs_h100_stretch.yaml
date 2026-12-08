@@ -1,0 +1,111 @@
+# CWMBS 3D 多任务 Stretch（H100；在 Baseline 健康后加一项）
+# 相对 Baseline：更宽通道、可选 192³/256³、双通道 det、S4 uncertainty
+
+experiment: cwmbs_h100_stretch
+seed: 42
+
+data:
+  dataset: cwmbs
+  root: "F:/sam3/datasets/cwmbs"
+  bigneuron_root: "F:/sam3/datasets/bigneuron"
+  patch: [192, 192, 192]     # 或 [256, 256, 256] 全块
+  volume_size: [256, 256, 256]
+  num_workers: 8
+  pin_memory: true
+  prefetch_factor: 2
+  val_ratio: 0.13
+  quality_classes: ["WS", "SN"]
+
+model:
+  dim: 3
+  in_channels: 1
+  base_channels: 64          # 64, 128, 256, 512
+  depth: 4
+  norm: groupnorm
+  use_fpn: true              # 轻量 3D FPN（C3–C5）
+  det_channels: 2            # soma / bifur 分通道
+  det_stride: 2
+  num_classes: 2
+  dropout: 0.3
+
+train:
+  stage: s3
+  stages:
+    s1:
+      epochs: 40
+      lambdas: [0.0, 0.0, 1.0]
+      lr_encoder: 3.0e-4
+      lr_heads: 3.0e-4
+      freeze_cls: true
+      freeze_det: true
+    s2:
+      epochs: 40
+      lambdas: [0.2, 0.4, 1.0]
+      lr_encoder: 3.0e-5
+      lr_heads: 1.0e-4
+      freeze_cls: false
+      freeze_det: false
+      load_from: outputs/ckpt_seg_best.pt
+    s3:
+      epochs: 70
+      lambdas: [0.4, 0.8, 1.0]
+      lr_encoder: 3.0e-5
+      lr_heads: 1.0e-4
+      freeze_cls: false
+      freeze_det: false
+    s4:  # 可选：Kendall uncertainty
+      epochs: 30
+      use_uncertainty: true
+      lr_encoder: 1.0e-5
+      lr_heads: 5.0e-5
+      freeze_cls: false
+      freeze_det: false
+  batch_size: 2
+  accum: 2
+  amp: bf16
+  optimizer: adamw
+  weight_decay: 1.0e-4
+  betas: [0.9, 0.999]
+  scheduler: cosine
+  warmup_epochs: 5
+  min_lr: 1.0e-6
+  max_grad_norm: 1.0
+  early_stop_patience: 25
+  early_stop_metric: dice
+
+loss:
+  cls: ce
+  det:
+    type: heatmap_focal
+    alpha: 2.0
+    beta: 4.0
+  seg:
+    type: dice_bce
+    dice_eps: 1.0
+  consistency_lambda: 0.05
+
+aug:
+  flip_axes: [0, 1, 2]
+  flip_prob: 0.5
+  rot90_xy: true
+  intensity_gain: [0.8, 1.2]
+  gaussian_noise_sigma: [0.0, 0.05]
+  elastic: true              # Stretch 额外
+
+infer:
+  sliding_window: true
+  overlap: 16
+  blend: mean
+
+logging:
+  backend: tensorboard
+  log_dir: outputs/tb
+  ckpt_dir: outputs
+  save_best: [dice, score]
+  score_weights: [0.2, 0.3, 0.5]
+
+metrics:
+  det_peak_radius: 3
+  det_peak_thresh: 0.3
+  det_nms_kernel: 5
+  seg_thresh: 0.5
